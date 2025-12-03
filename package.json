@@ -1,0 +1,37 @@
+{
+  "name": "bc2025-6",
+  "version": "1.0.0",
+  "description": "Inventory management service",
+  "main": "main.js",
+  "scripts": {
+    "test": "echo \"Error: no test specified\" && exit 1",
+    "start": "node main.js",
+    "dev": "nodemon main.js"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/bodi4ka07/bc2025-6.git"
+  },
+  "keywords": [
+    "inventory",
+    "api",
+    "express"
+  ],
+  "author": "Bohdan bc2025-6",
+  "license": "ISC",
+  "bugs": {
+    "url": "https://github.com/bodi4ka07/bc2025-6/issues"
+  },
+  "homepage": "https://github.com/bodi4ka07/bc2025-6#readme",
+  "dependencies": {
+    "commander": "^14.0.2",
+    "express": "^5.1.0",
+    "multer": "^2.0.2",
+    "superagent": "^10.2.3",
+    "swagger-jsdoc": "^6.2.8",
+    "swagger-ui-express": "^5.0.1"
+  },
+  "devDependencies": {
+    "nodemon": "^3.1.11"
+  }
+}
