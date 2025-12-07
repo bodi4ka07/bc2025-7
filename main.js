@@ -1,3 +1,4 @@
+require('dotenv').config();
 const { program } = require('commander');
 const express = require('express');
 const multer = require('multer');
@@ -5,6 +6,7 @@ const fs = require('fs');
 const path = require('path');
 const swaggerJsdoc = require('swagger-jsdoc'); 
 const swaggerUi = require('swagger-ui-express');
+const db = require('./db');
 
 // Налаштування параметрів командного рядка
 program
@@ -27,8 +29,8 @@ const swaggerOptions = {
     openapi: '3.0.0',
     info: {
       title: 'Inventory Service API',
-      version: '1.0.0',
-      description: 'API для управління інвентарем',
+      version: '2.0.0',
+      description: 'API для управління інвентарем з PostgreSQL',
     },
     servers: [
       {
@@ -37,7 +39,7 @@ const swaggerOptions = {
       },
     ],
   },
-  apis: ['./main.js'], // Шлях до файлу з коментарями
+  apis: ['./main.js'],
 };
 
 const swaggerSpec = swaggerJsdoc(swaggerOptions);
@@ -48,7 +50,6 @@ const app = express();
 // Middleware
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
-
 app.use('/docs', swaggerUi.serve, swaggerUi.setup(swaggerSpec));
 
 // Налаштування multer для завантаження файлів
@@ -64,10 +65,6 @@ const storage = multer.diskStorage({
 
 const upload = multer({ storage: storage });
 
-// Сховище для інвентарю (в пам'яті)
-let inventory = [];
-let nextId = 1;
-
 // Middleware для перевірки методів
 app.use((req, res, next) => {
   const allowedMethods = ['GET', 'POST', 'PUT', 'DELETE'];
@@ -82,7 +79,6 @@ app.use((req, res, next) => {
  * /register:
  *   post:
  *     summary: Реєстрація нового пристрою
- *     description: Дозволяє зареєструвати новий пристрій з фото через веб форму
  *     requestBody:
  *       required: true
  *       content:
@@ -94,90 +90,63 @@ app.use((req, res, next) => {
  *             properties:
  *               inventory_name:
  *                 type: string
- *                 description: Ім'я пристрою (обов'язково)
- *                 example: Laptop Asus
  *               description:
  *                 type: string
- *                 description: Опис пристрою
- *                 example: Gaming laptop with RTX 4060
  *               photo:
  *                 type: string
  *                 format: binary
- *                 description: Фото пристрою
  *     responses:
  *       201:
  *         description: Пристрій успішно зареєстровано
- *       400:
- *         description: Не вказано обов'язкове поле inventory_name
  */
-// POST /register - Реєстрація нового пристрою
-app.post('/register', upload.single('photo'), (req, res) => {
+app.post('/register', upload.single('photo'), async (req, res) => {
   const { inventory_name, description } = req.body;
 
-  // Перевірка обов'язкового поля
   if (!inventory_name) {
     return res.status(400).json({ error: 'Inventory name is required' });
   }
 
-  // Створення нового запису
-  const newItem = {
-    id: nextId++,
-    inventory_name: inventory_name,
-    description: description || '',
-    photo: req.file ? req.file.filename : null
-  };
+  try {
+    const result = await db.query(
+      'INSERT INTO inventory (inventory_name, description, photo) VALUES ($1, $2, $3) RETURNING *',
+      [inventory_name, description || '', req.file ? req.file.filename : null]
+    );
 
-  inventory.push(newItem);
-
-  res.status(201).json({
-    message: 'Item registered successfully',
-    item: newItem
-  });
+    res.status(201).json({
+      message: 'Item registered successfully',
+      item: result.rows[0]
+    });
+  } catch (error) {
+    console.error('Database error:', error);
+    res.status(500).json({ error: 'Internal server error' });
+  }
 });
-
 
 /**
  * @swagger
  * /inventory:
  *   get:
  *     summary: Отримання списку всіх пристроїв
- *     description: Повертає список усіх інвентаризованих речей з посиланнями на фото
  *     responses:
  *       200:
  *         description: Список пристроїв
- *         content:
- *           application/json:
- *             schema:
- *               type: array
- *               items:
- *                 type: object
- *                 properties:
- *                   id:
- *                     type: integer
- *                     example: 1
- *                   inventory_name:
- *                     type: string
- *                     example: Laptop Asus
- *                   description:
- *                     type: string
- *                     example: Gaming laptop
- *                   photo:
- *                     type: string
- *                     example: 1763292699311-6194e9d399fc98.99594855_1_1.jpg
- *                   photo_url:
- *                     type: string
- *                     example: http://localhost:8080/inventory/1/photo
  */
-// GET /inventory - Отримання списку всіх речей
-app.get('/inventory', (req, res) => {
-  const inventoryWithPhotos = inventory.map(item => ({
-    ...item,
-    photo_url: item.photo 
-      ? `http://${options.host}:${options.port}/inventory/${item.id}/photo` 
-      : null
-  }));
+app.get('/inventory', async (req, res) => {
+  try {
+    const result = await db.query('SELECT * FROM inventory ORDER BY id');
+    
+    const inventoryWithPhotos = result.rows.map(item => ({
+      ...item,
+      photo_url: item.photo 
+        ? `http://${options.host}:${options.port}/inventory/${item.id}/photo` 
+        : null
+    }));
 
-  res.status(200).json(inventoryWithPhotos);
+    res.status(200).json(inventoryWithPhotos);
+  } catch (error) {
+    console.error('Database error:', error);
+    res.status(500).json({ error: 'Internal server error' });
+  }
 });
 
 /**
@@ -185,53 +154,54 @@ app.get('/inventory', (req, res) => {
  * /inventory/{id}:
  *   get:
  *     summary: Отримання інформації про конкретний пристрій
- *     description: Повертає детальну інформацію про пристрій за його ID
  *     parameters:
  *       - in: path
  *         name: id
  *         required: true
  *         schema:
  *           type: integer
- *         description: Унікальний ідентифікатор пристрою
  *     responses:
  *       200:
  *         description: Інформація про пристрій
  *       404:
  *         description: Пристрій не знайдено
  */
-// GET /inventory/:id - Отримання інформації про конкретну річ
-app.get('/inventory/:id', (req, res) => {
+app.get('/inventory/:id', async (req, res) => {
   const id = parseInt(req.params.id);
-  const item = inventory.find(i => i.id === id);
 
-  if (!item) {
-    return res.status(404).json({ error: 'Item not found' });
+  try {
+    const result = await db.query('SELECT * FROM inventory WHERE id = $1', [id]);
+
+    if (result.rows.length === 0) {
+      return res.status(404).json({ error: 'Item not found' });
+    }
+
+    const item = result.rows[0];
+    const itemWithPhoto = {
+      ...item,
+      photo_url: item.photo 
+        ? `http://${options.host}:${options.port}/inventory/${item.id}/photo` 
+        : null
+    };
+
+    res.status(200).json(itemWithPhoto);
+  } catch (error) {
+    console.error('Database error:', error);
+    res.status(500).json({ error: 'Internal server error' });
   }
-
-  const itemWithPhoto = {
-    ...item,
-    photo_url: item.photo 
-      ? `http://${options.host}:${options.port}/inventory/${item.id}/photo` 
-      : null
-  };
-
-  res.status(200).json(itemWithPhoto);
 });
-
 
 /**
  * @swagger
  * /inventory/{id}:
  *   put:
  *     summary: Оновлення імені або опису пристрою
- *     description: Дозволяє оновити ім'я та/або опис існуючого пристрою
  *     parameters:
  *       - in: path
  *         name: id
  *         required: true
  *         schema:
  *           type: integer
- *         description: Унікальний ідентифікатор пристрою
  *     requestBody:
  *       required: true
  *       content:
@@ -241,101 +211,115 @@ app.get('/inventory/:id', (req, res) => {
  *             properties:
  *               inventory_name:
  *                 type: string
- *                 example: Updated Laptop Name
  *               description:
  *                 type: string
- *                 example: Updated description
  *     responses:
  *       200:
  *         description: Пристрій успішно оновлено
- *       404:
- *         description: Пристрій не знайдено
  */
-// PUT /inventory/:id - Оновлення імені або опису
-app.put('/inventory/:id', (req, res) => {
+app.put('/inventory/:id', async (req, res) => {
   const id = parseInt(req.params.id);
-  const item = inventory.find(i => i.id === id);
+  const { inventory_name, description } = req.body;
 
-  if (!item) {
-    return res.status(404).json({ error: 'Item not found' });
-  }
+  try {
+    // Перевіряємо чи існує запис
+    const checkResult = await db.query('SELECT * FROM inventory WHERE id = $1', [id]);
+    
+    if (checkResult.rows.length === 0) {
+      return res.status(404).json({ error: 'Item not found' });
+    }
 
-  // Оновлення полів
-  if (req.body.inventory_name !== undefined) {
-    item.inventory_name = req.body.inventory_name;
-  }
-  if (req.body.description !== undefined) {
-    item.description = req.body.description;
-  }
+    // Оновлюємо поля
+    const updates = [];
+    const values = [];
+    let paramCount = 1;
 
-  res.status(200).json({
-    message: 'Item updated successfully',
-    item: item
-  });
+    if (inventory_name !== undefined) {
+      updates.push(`inventory_name = $${paramCount}`);
+      values.push(inventory_name);
+      paramCount++;
+    }
+
+    if (description !== undefined) {
+      updates.push(`description = $${paramCount}`);
+      values.push(description);
+      paramCount++;
+    }
+
+    updates.push(`updated_at = CURRENT_TIMESTAMP`);
+    values.push(id);
+
+    const query = `UPDATE inventory SET ${updates.join(', ')} WHERE id = $${paramCount} RETURNING *`;
+    const result = await db.query(query, values);
+
+    res.status(200).json({
+      message: 'Item updated successfully',
+      item: result.rows[0]
+    });
+  } catch (error) {
+    console.error('Database error:', error);
+    res.status(500).json({ error: 'Internal server error' });
+  }
 });
-
 
 /**
  * @swagger
  * /inventory/{id}/photo:
  *   get:
  *     summary: Отримання фото пристрою
- *     description: Повертає зображення пристрою
  *     parameters:
  *       - in: path
  *         name: id
  *         required: true
  *         schema:
  *           type: integer
- *         description: Унікальний ідентифікатор пристрою
  *     responses:
  *       200:
  *         description: Зображення пристрою
- *         content:
- *           image/jpeg:
- *             schema:
- *               type: string
- *               format: binary
  *       404:
  *         description: Пристрій або фото не знайдено
  */
-// GET /inventory/:id/photo - Отримання фото
-app.get('/inventory/:id/photo', (req, res) => {
+app.get('/inventory/:id/photo', async (req, res) => {
   const id = parseInt(req.params.id);
-  const item = inventory.find(i => i.id === id);
 
-  if (!item) {
-    return res.status(404).json({ error: 'Item not found' });
+  try {
+    const result = await db.query('SELECT photo FROM inventory WHERE id = $1', [id]);
+
+    if (result.rows.length === 0) {
+      return res.status(404).json({ error: 'Item not found' });
+    }
+
+    const item = result.rows[0];
+
+    if (!item.photo) {
+      return res.status(404).json({ error: 'Photo not found' });
+    }
+
+    const photoPath = path.join(__dirname, options.cache, item.photo);
+
+    if (!fs.existsSync(photoPath)) {
+      return res.status(404).json({ error: 'Photo file not found' });
+    }
+
+    res.setHeader('Content-Type', 'image/jpeg');
+    res.sendFile(photoPath);
+  } catch (error) {
+    console.error('Database error:', error);
+    res.status(500).json({ error: 'Internal server error' });
   }
-
-  if (!item.photo) {
-    return res.status(404).json({ error: 'Photo not found' });
-  }
-
-  const photoPath = path.join(__dirname, options.cache, item.photo);
-
-  if (!fs.existsSync(photoPath)) {
-    return res.status(404).json({ error: 'Photo file not found' });
-  }
-
-  res.setHeader('Content-Type', 'image/jpeg');
-  res.sendFile(photoPath);
 });
-
 
 /**
  * @swagger
  * /inventory/{id}/photo:
  *   put:
  *     summary: Оновлення фото пристрою
- *     description: Дозволяє замінити фото існуючого пристрою
  *     parameters:
  *       - in: path
  *         name: id
  *         required: true
  *         schema:
  *           type: integer
- *         description: Унікальний ідентифікатор пристрою
  *     requestBody:
  *       required: true
  *       content:
@@ -346,37 +330,45 @@ app.get('/inventory/:id/photo', (req, res) => {
  *               photo:
  *                 type: string
  *                 format: binary
- *                 description: Нове фото пристрою
  *     responses:
  *       200:
  *         description: Фото успішно оновлено
- *       404:
- *         description: Пристрій не знайдено
  */
-// PUT /inventory/:id/photo - Оновлення фото
-app.put('/inventory/:id/photo', upload.single('photo'), (req, res) => {
+app.put('/inventory/:id/photo', upload.single('photo'), async (req, res) => {
   const id = parseInt(req.params.id);
-  const item = inventory.find(i => i.id === id);
 
-  if (!item) {
-    return res.status(404).json({ error: 'Item not found' });
-  }
+  try {
+    const result = await db.query('SELECT photo FROM inventory WHERE id = $1', [id]);
 
-  // Видалення старого фото
-  if (item.photo) {
-    const oldPhotoPath = path.join(options.cache, item.photo);
-    if (fs.existsSync(oldPhotoPath)) {
-      fs.unlinkSync(oldPhotoPath);
+    if (result.rows.length === 0) {
+      return res.status(404).json({ error: 'Item not found' });
     }
+
+    const oldPhoto = result.rows[0].photo;
+
+    // Видалення старого фото
+    if (oldPhoto) {
+      const oldPhotoPath = path.join(options.cache, oldPhoto);
+      if (fs.existsSync(oldPhotoPath)) {
+        fs.unlinkSync(oldPhotoPath);
+      }
+    }
+
+    // Оновлення фото
+    const newPhoto = req.file ? req.file.filename : null;
+    const updateResult = await db.query(
+      'UPDATE inventory SET photo = $1, updated_at = CURRENT_TIMESTAMP WHERE id = $2 RETURNING *',
+      [newPhoto, id]
+    );
+
+    res.status(200).json({
+      message: 'Photo updated successfully',
+      item: updateResult.rows[0]
+    });
+  } catch (error) {
+    console.error('Database error:', error);
+    res.status(500).json({ error: 'Internal server error' });
   }
-
-  // Оновлення фото
-  item.photo = req.file ? req.file.filename : null;
-
-  res.status(200).json({
-    message: 'Photo updated successfully',
-    item: item
-  });
 });
 
 /**
@@ -384,65 +376,63 @@ app.put('/inventory/:id/photo', upload.single('photo'), (req, res) => {
  * /inventory/{id}:
  *   delete:
  *     summary: Видалення пристрою
- *     description: Видаляє пристрій зі списку інвентарю
  *     parameters:
  *       - in: path
  *         name: id
  *         required: true
  *         schema:
  *           type: integer
- *         description: Унікальний ідентифікатор пристрою
  *     responses:
  *       200:
  *         description: Пристрій успішно видалено
- *       404:
- *         description: Пристрій не знайдено
  */
-// DELETE /inventory/:id - Видалення речі
-app.delete('/inventory/:id', (req, res) => {
+app.delete('/inventory/:id', async (req, res) => {
   const id = parseInt(req.params.id);
-  const itemIndex = inventory.findIndex(i => i.id === id);
 
-  if (itemIndex === -1) {
-    return res.status(404).json({ error: 'Item not found' });
-  }
+  try {
+    const result = await db.query('SELECT photo FROM inventory WHERE id = $1', [id]);
 
-  const item = inventory[itemIndex];
-
-  // Видалення фото
-  if (item.photo) {
-    const photoPath = path.join(options.cache, item.photo);
-    if (fs.existsSync(photoPath)) {
-      fs.unlinkSync(photoPath);
+    if (result.rows.length === 0) {
+      return res.status(404).json({ error: 'Item not found' });
     }
+
+    const item = result.rows[0];
+
+    // Видалення фото
+    if (item.photo) {
+      const photoPath = path.join(options.cache, item.photo);
+      if (fs.existsSync(photoPath)) {
+        fs.unlinkSync(photoPath);
+      }
+    }
+
+    // Видалення зі БД
+    await db.query('DELETE FROM inventory WHERE id = $1', [id]);
+
+    res.status(200).json({
+      message: 'Item deleted successfully',
+      id: id
+    });
+  } catch (error) {
+    console.error('Database error:', error);
+    res.status(500).json({ error: 'Internal server error' });
   }
-
-  // Видалення зі списку
-  inventory.splice(itemIndex, 1);
-
-  res.status(200).json({
-    message: 'Item deleted successfully',
-    id: id
-  });
 });
 
-// GET /RegisterForm.html - Веб форма реєстрації
+// Веб форми
 app.get('/RegisterForm.html', (req, res) => {
   res.sendFile(path.join(__dirname, 'RegisterForm.html'));
 });
 
-// GET /SearchForm.html - Веб форма пошуку
 app.get('/SearchForm.html', (req, res) => {
   res.sendFile(path.join(__dirname, 'SearchForm.html'));
 });
-
 
 /**
  * @swagger
  * /search:
  *   post:
  *     summary: Пошук пристрою за ID
- *     description: Шукає пристрій за серійним номером з можливістю додавання посилання на фото в опис
  *     requestBody:
  *       required: true
  *       content:
@@ -454,53 +444,69 @@ app.get('/SearchForm.html', (req, res) => {
  *             properties:
  *               id:
  *                 type: integer
- *                 description: Серійний номер (ID) пристрою
- *                 example: 1
  *               has_photo:
  *                 type: string
- *                 description: Додати посилання на фото до опису (true/false)
- *                 example: true
  *     responses:
  *       200:
  *         description: Пристрій знайдено
- *       404:
- *         description: Пристрій не знайдено
  */
-// POST /search - Пошук пристрою за ID
-app.post('/search', (req, res) => {
+app.post('/search', async (req, res) => {
   const id = parseInt(req.body.id);
   const hasPhoto = req.body.has_photo === 'true';
 
-  const item = inventory.find(i => i.id === id);
+  try {
+    const result = await db.query('SELECT * FROM inventory WHERE id = $1', [id]);
 
-  if (!item) {
-    return res.status(404).json({ error: 'Item not found' });
+    if (result.rows.length === 0) {
+      return res.status(404).json({ error: 'Item not found' });
+    }
+
+    const item = result.rows[0];
+    let description = item.description;
+
+    // Додати посилання на фото до опису, якщо потрібно
+    if (hasPhoto && item.photo) {
+      const photoUrl = `http://${options.host}:${options.port}/inventory/${item.id}/photo`;
+      description += ` [Фото: ${photoUrl}]`;
+    }
+
+    const resultItem = {
+      id: item.id,
+      inventory_name: item.inventory_name,
+      description: description,
+      photo_url: item.photo 
+        ? `http://${options.host}:${options.port}/inventory/${item.id}/photo` 
+        : null
+    };
+
+    res.status(200).json(resultItem);
+  } catch (error) {
+    console.error('Database error:', error);
+    res.status(500).json({ error: 'Internal server error' });
   }
-
-  let description = item.description;
-
- 
-  // Додати посилання на фото до опису, якщо потрібно
-  if (hasPhoto && item.photo) {
-    const photoUrl = `http://${options.host}:${options.port}/inventory/${item.id}/photo`;
-    description += ` [Фото: ${photoUrl}]`;
-  }
-
-  const result = {
-    id: item.id,
-    inventory_name: item.inventory_name,
-    description: description,
-    photo_url: item.photo 
-      ? `http://${options.host}:${options.port}/inventory/${item.id}/photo` 
-      : null
-  };
-
-  res.status(200).json(result);
 });
 
-// Запуск сервера
-app.listen(options.port, options.host, () => {
-  console.log(`Server running at http://${options.host}:${options.port}/`);
-});
+// Запуск сервера з перевіркою БД
+async function startServer() {
+  try {
+    // Тестуємо з'єднання з БД
+    const dbConnected = await db.testConnection();
+    
+    if (!dbConnected) {
+      console.error('Failed to connect to database. Exiting...');
+      process.exit(1);
+    }
 
+    // Запускаємо сервер
+    app.listen(options.port, options.host, () => {
+      console.log(`Server running at http://${options.host}:${options.port}/`);
+      console.log(`Swagger docs available at http://${options.host}:${options.port}/docs`);
+      console.log(`Debugger listening on port 9229`);
+    });
+  } catch (error) {
+    console.error('Failed to start server:', error);
+    process.exit(1);
+  }
+}
 
+startServer();
