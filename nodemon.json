@@ -1,0 +1,8 @@
+{
+  "watch": ["*.js", "*.html"],
+  "ext": "js,json,html",
+  "ignore": ["node_modules/", "cache/"],
+  "env": {
+    "NODE_ENV": "development"
+  }
+}
